@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { formatName, parseProductFacts, parseDiscSectionsFromText, findReleaseFacts } = require('../jpc-musicbrainz-importer.user.js');
+const { formatName, parseProductFacts, parseDiscSectionsFromText, findReleaseFacts, readStructuredRelease, selectMedia } = require('../jpc-musicbrainz-importer.user.js');
 
 const sample = `Strange Kind Of Women: Made In Germany I: Live auf CD
 Label:
@@ -91,4 +91,44 @@ test('Open Graph title can identify a product without any H1', () => {
     assert.equal(facts.artist, 'Strange Kind Of Women');
     assert.equal(facts.title, 'Made In Germany I: Live');
     assert.equal(facts.format, 'CD');
+});
+
+const structuredFixture = require('./fixtures/12922508.json');
+
+function structuredDoc(...nodes) {
+    return { querySelectorAll: selector => selector === 'script[type="application/ld+json"]'
+        ? nodes.map(node => ({ textContent: typeof node === 'string' ? node : JSON.stringify(node) }))
+        : [] };
+}
+
+test('actual JPC JSON-LD excerpt supplies the album and all nine tracks without headings', () => {
+    const data = readStructuredRelease(structuredDoc('{invalid', structuredFixture), structuredFixture.subjectOf.url);
+    assert.equal(data.title, 'Made In Germany I: Live');
+    assert.deepEqual(data.artists, ['Strange Kind Of Women']);
+    assert.equal(data.barcode, '0710347134121');
+    assert.equal(data.format, 'CD');
+    assert.deepEqual([data.year, data.month, data.day], [2026, 12, 4]);
+    assert.deepEqual(data.tracks.map(track => track.title), structuredFixture.subjectOf.track.map(track => track.name));
+    const { discs, warning } = selectMedia(data, [], 'Disk 1 von 1 (CD)', 'CD');
+    assert.equal(discs.length, 1);
+    assert.equal(discs[0].tracks.length, 9);
+    assert.equal(warning, '');
+});
+
+test('wrong product variant is not imported', () => {
+    assert.equal(readStructuredRelease(structuredDoc(structuredFixture), 'https://www.jpc.de/jpcng/poprock/detail/-/art/example/hnum/12922487'), null);
+});
+
+test('flat JSON-LD tracks do not replace multi-disc track boundaries', () => {
+    const data = readStructuredRelease(structuredDoc(structuredFixture), structuredFixture.subjectOf.url);
+    const domDiscs = [{ format: 'CD', tracks: data.tracks.slice(0, 4) }, { format: 'CD', tracks: data.tracks.slice(4) }];
+    assert.deepEqual(selectMedia(data, domDiscs, 'Disk 1 von 2 (CD)\nDisk 2 von 2 (CD)', 'CD').discs, domDiscs);
+    assert.equal(selectMedia(data, [], 'Disk 1 von 2 (CD)', 'CD').discs.length, 0);
+});
+
+test('missing medium count produces a warning; incomplete track data is not used', () => {
+    const data = readStructuredRelease(structuredDoc(structuredFixture), structuredFixture.subjectOf.url);
+    assert.match(selectMedia(data, [], '', 'CD').warning, /medium count/);
+    const incomplete = { ...structuredFixture, subjectOf: { ...structuredFixture.subjectOf, numTracks: 10 } };
+    assert.deepEqual(readStructuredRelease(structuredDoc(incomplete), structuredFixture.subjectOf.url).tracks, []);
 });

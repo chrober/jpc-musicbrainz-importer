@@ -1,6 +1,6 @@
 {
   "name": "jpc-musicbrainz-importer",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Tampermonkey importer from jpc.de music product pages to MusicBrainz",
   "scripts": {

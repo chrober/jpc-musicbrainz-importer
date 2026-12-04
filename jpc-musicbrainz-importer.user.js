@@ -2,7 +2,7 @@
 // @name         JPC → MusicBrainz Importer
 // @namespace    https://github.com/chrober/jpc-musicbrainz-importer
 // @description  Import music releases from jpc.de into the MusicBrainz release editor.
-// @version      0.1.2
+// @version      0.1.3
 // @license      MIT
 // @match        https://www.jpc.de/jpcng/*/detail/*/hnum/*
 // @match        https://jpc.de/jpcng/*/detail/*/hnum/*
@@ -122,6 +122,90 @@
         return start < 0 ? candidate : lines.slice(start).join('\n');
     }
 
+    function hasType(node, type) {
+        return [node?.['@type']].flat().some(value => value === type || value === 'https://schema.org/' + type);
+    }
+
+    function asArray(value) {
+        return value == null ? [] : Array.isArray(value) ? value : [value];
+    }
+
+    function readStructuredRelease(document, pageURL) {
+        const sku = String(pageURL || '').match(/\/hnum\/(\d+)/)?.[1];
+        const products = [];
+        function visit(node) {
+            if (Array.isArray(node)) {
+                node.forEach(visit);
+            } else if (node && typeof node === 'object') {
+                if (hasType(node, 'Product')) products.push(node);
+                asArray(node['@graph']).forEach(visit);
+            }
+        }
+        for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+            try {
+                visit(JSON.parse(script.textContent));
+            } catch {
+                // A malformed or unrelated JSON-LD block must not break the importer.
+            }
+        }
+        const product = products.find(node => sku && String(node.sku) === sku)
+            || (!sku && products.length === 1 ? products[0] : null);
+        const album = asArray(product?.subjectOf).find(node => hasType(node, 'MusicAlbum'));
+        if (!album) return null;
+        const artists = asArray(album.byArtist).map(artist => cleanText(typeof artist === 'string' ? artist : artist?.name)).filter(Boolean);
+        const rawTracks = asArray(album.track);
+        const trackCount = Number(album.numTracks);
+        const tracks = rawTracks.map(track => ({
+            title: cleanText(track?.name),
+            number: String(track?.position ?? ''),
+        }));
+        const complete = tracks.length > 0 && tracks.every(track => track.title)
+            && (!Number.isFinite(trackCount) || trackCount === tracks.length);
+        const date = String(album.datePublished || '').match(/^(\d{4})-(\d{2})-(\d{2})(?:T|$)/);
+        const barcode = String(product.gtin || product.gtin13 || product.gtin12 || product.gtin14 || '');
+        const category = cleanText(product.category);
+        return {
+            title: cleanText(album.name || product.name),
+            artists,
+            barcode: /^(?:\d{8}|\d{12,14})$/.test(barcode) ? barcode : '',
+            category,
+            format: formatName(category),
+            year: date ? Number(date[1]) : undefined,
+            month: date ? Number(date[2]) : undefined,
+            day: date ? Number(date[3]) : undefined,
+            tracks: complete ? tracks : [],
+            trackCount: Number.isFinite(trackCount) && trackCount > 0 ? trackCount : rawTracks.length,
+        };
+    }
+
+    function selectMedia(structured, domDiscs, pageText, defaultFormat) {
+        if (!structured) return { discs: domDiscs, warning: '' };
+        const counts = [...String(pageText).matchAll(/\b(?:Disk|Disc)\s+\d+\s+von\s+(\d+)/gi)].map(match => Number(match[1]));
+        const declaredDiscs = Math.max(0, ...counts);
+        const multiple = declaredDiscs > 1 || domDiscs.length > 1
+            || /\b(?:[2-9]|\d{2,})\s*[x×]?\s*(?:CDs?|LPs?|DVDs?|SACDs?|Blu-ray)\b/i.test(structured.category)
+            || /\b(?:CD|LP|DVD|SACD|Blu-ray)\s*(?:\+|&|\/)\s*(?:CD|LP|DVD|SACD|Blu-ray)\b/i.test(structured.category)
+            || /\b(?:CDs|LPs|DVDs)\b/i.test(structured.category);
+        const domCount = domDiscs.reduce((total, disc) => total + disc.tracks.length, 0);
+        const domComplete = domDiscs.length > 0
+            && (!structured.trackCount || domCount === structured.trackCount)
+            && (!declaredDiscs || domDiscs.length === declaredDiscs)
+            && domDiscs.every(disc => disc.format);
+        if (multiple) {
+            if (domComplete && domDiscs.length > 1) return { discs: domDiscs, warning: '' };
+            return { discs: [], warning: 'Multiple media detected. Expand the complete tracklisting to preserve the medium boundaries.' };
+        }
+        if (structured.tracks.length && (structured.format || defaultFormat)) {
+            const sequential = structured.tracks.every((track, i) => !track.number || Number(track.number) === i + 1);
+            if (!sequential) return { discs: [], warning: 'Non-sequential JSON-LD track positions; medium boundaries require verification.' };
+            return {
+                discs: [{ format: structured.format || defaultFormat, tracks: structured.tracks }],
+                warning: declaredDiscs === 1 || domComplete ? '' : 'JSON-LD does not specify the medium count; verify the single-medium assumption.',
+            };
+        }
+        return { discs: domComplete ? domDiscs : [], warning: '' };
+    }
+
     function findReleaseFacts(document, body = '') {
         const headings = [...document.querySelectorAll('h1')].map(element => element.textContent);
         const meta = selector => document.querySelector(selector)?.getAttribute('content');
@@ -141,25 +225,34 @@
 
     function parsePage(document, pageURL) {
         const body = document.body.innerText || document.body.textContent || '';
-        const facts = findReleaseFacts(document, body);
-        if (!facts.artist || !facts.title) return { error: 'Could not identify release artist/title.' };
+        const structured = readStructuredRelease(document, pageURL);
+        const fallback = findReleaseFacts(document, body);
+        const artists = structured?.artists.length ? structured.artists : [fallback.artist].filter(Boolean);
+        const title = structured?.title || fallback.title;
+        const format = structured?.format || fallback.format;
+        if (!artists.length || !title) return { error: 'Could not identify release artist/title.' };
 
-        let discs = parseDiscSectionsFromText(textFromTracklisting(document), facts.format);
-        if (!discs.length) discs = parseDiscSectionsFromText(body, facts.format);
-        if (!discs.length) return { error: 'Could not read the tracklisting. Please expand “Tracklisting” first.' };
+        const trackText = textFromTracklisting(document);
+        let domDiscs = parseDiscSectionsFromText(trackText, format);
+        const bodyDiscs = parseDiscSectionsFromText(body, format);
+        if (bodyDiscs.reduce((n, d) => n + d.tracks.length, 0) > domDiscs.reduce((n, d) => n + d.tracks.length, 0)) domDiscs = bodyDiscs;
+        const { discs, warning } = selectMedia(structured, domDiscs, body + '\n' + trackText, format);
+        if (!discs.length) return { error: warning || 'Could not read the tracklisting. Please expand “Tracklisting” first.' };
         if (discs.some(d => !d.format)) return { error: 'Could not determine all medium formats.' };
 
         const release = {
-            title: facts.title,
-            artist_credit: MBImport.makeArtistCredits([facts.artist]),
+            title,
+            artist_credit: MBImport.makeArtistCredits(artists),
             type: '', status: 'official',
-            year: facts.year, month: facts.month, day: facts.day,
-            barcode: facts.barcode,
-            labels: facts.label ? [{ name: facts.label, catno: '' }] : [],
+            year: fallback.year || structured?.year,
+            month: fallback.year ? fallback.month : structured?.month,
+            day: fallback.year ? fallback.day : structured?.day,
+            barcode: structured?.barcode || fallback.barcode,
+            labels: fallback.label ? [{ name: fallback.label, catno: '' }] : [],
             discs,
             urls: [{ url: pageURL, link_type: MBImport.URL_TYPES.purchase_for_mail_order }],
         };
-        return { release };
+        return { release, warning, source: structured ? 'JSON-LD' : 'page text' };
     }
 
     function canonicalProductURL() {
@@ -170,7 +263,7 @@
     // Prefer the visible album H2, and do not mount inside a hidden wrapper.
     function findMountHeading(document) {
         const h1 = document.querySelector('h1');
-        const title = findReleaseFacts(document).title;
+        const title = readStructuredRelease(document, canonicalProductURL())?.title || findReleaseFacts(document).title;
         const isVisible = element => {
             if (!element || !element.getClientRects().length) return false;
             const rect = element.getBoundingClientRect();
@@ -240,7 +333,7 @@
                 controls.append(...container.children);
                 info.textContent = release.discs.length + ' medium/media · ' +
                     release.discs.reduce((n, d) => n + d.tracks.length, 0) +
-                    ' tracks. Check all fields before submitting.';
+                    ' tracks · ' + result.source + '. Check all fields before submitting.' + (result.warning ? ' ' + result.warning : '');
             } catch (error) {
                 console.error('[JPC → MusicBrainz] Import failed:', error);
                 showError('Import error: ' + (error?.message || String(error)));
@@ -250,12 +343,12 @@
     }
 
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = { cleanText, formatName, parseProductFacts, parseDiscSectionsFromText, findReleaseFacts };
+        module.exports = { cleanText, formatName, parseProductFacts, parseDiscSectionsFromText, findReleaseFacts, readStructuredRelease, selectMedia };
     }
     if (typeof document !== 'undefined') {
         function start() {
             if (!PRODUCT_PATTERN.test(location.pathname)) return;
-            console.info('[JPC → MusicBrainz] v0.1.2 starting');
+            console.info('[JPC → MusicBrainz] v0.1.3 starting');
             function mount() {
                 try {
                     addUI(document);

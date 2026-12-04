@@ -1,0 +1,78 @@
+{
+  "@context": "https://schema.org",
+  "@type": "Product",
+  "name": "Made In Germany I: Live",
+  "gtin": "0710347134121",
+  "sku": 12922508,
+  "category": "CD",
+  "subjectOf": {
+    "@type": "MusicAlbum",
+    "url": "https://www.jpc.de/jpcng/poprock/detail/-/art/strange-kind-of-women-made-in-germany-i-live/hnum/12922508",
+    "name": "Made In Germany I: Live",
+    "datePublished": "2026-12-04T09:46:48+01:00",
+    "byArtist": [
+      {
+        "@type": "Person",
+        "name": "Strange Kind Of Women"
+      }
+    ],
+    "track": [
+      {
+        "@type": "MusicRecording",
+        "name": "Purplebound",
+        "position": 1
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Highway Star",
+        "position": 2
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Perfect Strangers",
+        "position": 3
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Strange Kind Of Woman",
+        "position": 4
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Speed King",
+        "position": 5
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Never Before",
+        "position": 6
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Mistreated",
+        "position": 7
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Black Night",
+        "position": 8
+      },
+      {
+        "@type": "MusicRecording",
+        "name": "Into The Fire",
+        "position": 9
+      }
+    ],
+    "numTracks": 9
+  },
+  "isVariantOf": {
+    "@type": "ProductGroup",
+    "hasVariant": [
+      {
+        "@type": "Product",
+        "name": "Made In Germany I: Live! (180g)",
+        "sku": 12922487
+      }
+    ]
+  }
+}
