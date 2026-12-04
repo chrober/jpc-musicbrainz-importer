@@ -2,7 +2,7 @@
 // @name         JPC → MusicBrainz Importer
 // @namespace    https://github.com/chrober/jpc-musicbrainz-importer
 // @description  Import music releases from jpc.de into the MusicBrainz release editor.
-// @version      0.1.0
+// @version      0.1.1
 // @license      MIT
 // @match        https://www.jpc.de/jpcng/*/detail/*/hnum/*
 // @match        https://jpc.de/jpcng/*/detail/*/hnum/*
@@ -147,10 +147,27 @@
         return location.origin + location.pathname;
     }
 
+    // JPC may use a visually hidden H1 for the complete product name.
+    // Prefer the visible album H2, and do not mount inside a hidden wrapper.
+    function findMountHeading(document) {
+        const h1 = document.querySelector('h1');
+        const title = parseProductFacts('', cleanText(h1?.textContent)).title;
+        const isVisible = element => {
+            if (!element || !element.getClientRects().length) return false;
+            const rect = element.getBoundingClientRect();
+            const style = document.defaultView.getComputedStyle(element);
+            return rect.width > 2 && rect.height > 2 &&
+                style.visibility !== 'hidden' && style.display !== 'none';
+        };
+        return [...document.querySelectorAll('h2')].find(element =>
+            title && cleanText(element.textContent) === title && isVisible(element)
+        ) || (isVisible(h1) ? h1 : null);
+    }
+
     function addUI(document) {
         if (!PRODUCT_PATTERN.test(location.pathname) || document.querySelector('#jpc-mb-import')) return;
-        const heading = document.querySelector('h1');
-        if (!heading) return;
+        if (!document.body) return;
+        const heading = findMountHeading(document);
         const panel = document.createElement('section');
         panel.id = 'jpc-mb-import';
         panel.style.cssText = 'margin:12px 0;padding:12px;border:1px solid #bbb;border-radius:5px;background:#f6f7fa;color:#222;max-width:680px';
@@ -161,28 +178,49 @@
         const info = document.createElement('div');
         info.style.cssText = 'margin-top:6px;font-size:12px';
         panel.append(caption, controls, info);
-        heading.insertAdjacentElement('afterend', panel);
+        if (heading) {
+            heading.insertAdjacentElement('afterend', panel);
+        } else {
+            // Keep the importer accessible even when the product heading is hidden
+            // or is not rendered yet.
+            panel.style.cssText += ';position:fixed;bottom:16px;right:16px;z-index:2147483647;max-width:min(360px,90vw);box-shadow:0 2px 8px #0003';
+            document.body.append(panel);
+        }
+
+        function showError(message) {
+            info.textContent = message;
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.textContent = 'Retry import';
+            retry.addEventListener('click', refresh);
+            controls.append(retry);
+        }
 
         function refresh() {
             controls.replaceChildren();
-            const result = parsePage(document, canonicalProductURL());
-            if (result.error) {
-                info.textContent = result.error;
-                const retry = document.createElement('button');
-                retry.type = 'button'; retry.textContent = 'Retry import';
-                retry.addEventListener('click', refresh);
-                controls.append(retry);
+            if (typeof MBImport === 'undefined') {
+                showError('MusicBrainz helper library unavailable. Check Tampermonkey errors and reload.');
                 return;
             }
-            const release = result.release;
-            const editNote = MBImport.makeEditNote(canonicalProductURL(), 'jpc.de');
-            const container = document.createElement('div');
-            container.innerHTML = MBImport.buildFormHTML(MBImport.buildFormParameters(release, editNote))
-                + MBImport.buildSearchButton(release);
-            controls.append(...container.children);
-            info.textContent = release.discs.length + ' medium/media · ' +
-                release.discs.reduce((n, d) => n + d.tracks.length, 0) +
-                ' tracks. Check all fields before submitting.';
+            try {
+                const result = parsePage(document, canonicalProductURL());
+                if (result.error) {
+                    showError(result.error);
+                    return;
+                }
+                const release = result.release;
+                const editNote = MBImport.makeEditNote(canonicalProductURL(), 'jpc.de', '', 'https://github.com/chrober/jpc-musicbrainz-importer');
+                const container = document.createElement('div');
+                container.innerHTML = MBImport.buildFormHTML(MBImport.buildFormParameters(release, editNote))
+                    + MBImport.buildSearchButton(release);
+                controls.append(...container.children);
+                info.textContent = release.discs.length + ' medium/media · ' +
+                    release.discs.reduce((n, d) => n + d.tracks.length, 0) +
+                    ' tracks. Check all fields before submitting.';
+            } catch (error) {
+                console.error('[JPC → MusicBrainz] Import failed:', error);
+                showError('Import error: ' + (error?.message || String(error)));
+            }
         }
         refresh();
     }
@@ -190,8 +228,25 @@
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = { cleanText, formatName, parseProductFacts, parseDiscSectionsFromText };
     }
-    if (typeof document !== 'undefined' && typeof MBImport !== 'undefined') {
-        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => addUI(document));
-        else addUI(document);
+    if (typeof document !== 'undefined') {
+        function start() {
+            if (!PRODUCT_PATTERN.test(location.pathname)) return;
+            console.info('[JPC → MusicBrainz] v0.1.1 starting');
+            function mount() {
+                try {
+                    addUI(document);
+                } catch (error) {
+                    console.error('[JPC → MusicBrainz] Initialization failed:', error);
+                }
+            }
+            mount();
+            // Reinsert the controls if a client-side render replaces the heading.
+            const observer = new MutationObserver(() => {
+                if (!document.querySelector('#jpc-mb-import')) mount();
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+        else start();
     }
 })();
