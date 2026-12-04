@@ -2,7 +2,7 @@
 
 A standalone userscript that adds **Import into MusicBrainz** and **Search in MB** forms to music product pages on [jpc.de](https://www.jpc.de/).
 
-**Status: early test version (v0.1.1).** The parser uses JPC's rendered page text/tracklisting; layouts may differ by product category. Check every field in MusicBrainz before submitting a release.
+**Status: early test version (v0.1.2).** The parser uses JPC's rendered page text/tracklisting; layouts may differ by product category. Check every field in MusicBrainz before submitting a release.
 
 ## Install
 
@@ -15,7 +15,7 @@ The userscript has `@downloadURL` and `@updateURL` pointing to the `main` branch
 
 ## Parsed fields
 
-- Artist and release title from the JPC product heading
+- Artist and release title from the JPC product heading, page title, or Open Graph metadata
 - Date, label and barcode from the product details
 - Media format and track list from the rendered `Disk X von Y (format)` sections
 - Source relationship: *purchase for mail-order* at JPC

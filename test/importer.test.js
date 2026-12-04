@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { formatName, parseProductFacts, parseDiscSectionsFromText } = require('../jpc-musicbrainz-importer.user.js');
+const { formatName, parseProductFacts, parseDiscSectionsFromText, findReleaseFacts } = require('../jpc-musicbrainz-importer.user.js');
 
 const sample = `Strange Kind Of Women: Made In Germany I: Live auf CD
 Label:
@@ -56,4 +56,39 @@ test('number and title on separate lines', () => {
 
 test('unknown medium stays unknown instead of guessing', () => {
     assert.equal(formatName('unidentified'), '');
+});
+
+test('browser title with CD suffix and site branding', () => {
+    const facts = parseProductFacts(sample, 'Strange Kind Of Women: Made In Germany I: Live (CD) – jpc');
+    assert.equal(facts.artist, 'Strange Kind Of Women');
+    assert.equal(facts.title, 'Made In Germany I: Live');
+    assert.equal(facts.format, 'CD');
+});
+
+test('release metadata fallback when the first H1 is not the product heading', () => {
+    const document = {
+        title: 'Strange Kind Of Women: Made In Germany I: Live (CD) – jpc',
+        querySelector: () => null,
+        querySelectorAll: selector => selector === 'h1'
+            ? [{ textContent: 'Willkommen bei jpc' }]
+            : [{ textContent: 'Made In Germany I: Live' }],
+    };
+    const facts = findReleaseFacts(document, sample);
+    assert.equal(facts.artist, 'Strange Kind Of Women');
+    assert.equal(facts.title, 'Made In Germany I: Live');
+    assert.equal(facts.barcode, '0710347134121');
+});
+
+test('Open Graph title can identify a product without any H1', () => {
+    const document = {
+        title: 'jpc',
+        querySelector: selector => selector === 'meta[property="og:title"]'
+            ? { getAttribute: () => 'Strange Kind Of Women: Made In Germany I: Live (CD)' }
+            : null,
+        querySelectorAll: () => [],
+    };
+    const facts = findReleaseFacts(document, sample);
+    assert.equal(facts.artist, 'Strange Kind Of Women');
+    assert.equal(facts.title, 'Made In Germany I: Live');
+    assert.equal(facts.format, 'CD');
 });

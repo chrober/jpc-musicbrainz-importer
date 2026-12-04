@@ -2,7 +2,7 @@
 // @name         JPC → MusicBrainz Importer
 // @namespace    https://github.com/chrober/jpc-musicbrainz-importer
 // @description  Import music releases from jpc.de into the MusicBrainz release editor.
-// @version      0.1.1
+// @version      0.1.2
 // @license      MIT
 // @match        https://www.jpc.de/jpcng/*/detail/*/hnum/*
 // @match        https://jpc.de/jpcng/*/detail/*/hnum/*
@@ -49,7 +49,11 @@
 
     function parseProductFacts(bodyText, heading) {
         const lines = String(bodyText).split(/\r?\n/).map(cleanText).filter(Boolean);
-        const titleLine = cleanText(heading).replace(/\s+auf\s+(?:CD|LP|DVD|Blu-ray|SACD).*$/i, '');
+        // Browser title and Open Graph title use "(CD) – jpc" instead of "auf CD".
+        const fullHeading = cleanText(heading).replace(/\s+/g, ' ')
+            .replace(/\s*[–—|-]\s*(?:jpc(?:\.de)?\b.*)?$/i, '').trim();
+        const medium = fullHeading.match(/\s+(?:auf\s+((?:\d+\s*)?(?:CDs?|LPs?|DVDs?|Blu-ray|SACD)(?:\s*,[^)]*)?)|\(((?:\d+\s*)?(?:CDs?|LPs?|DVDs?|Blu-ray|SACD)(?:\s*,[^)]*)?)\))$/i);
+        const titleLine = medium ? fullHeading.slice(0, medium.index).trim() : fullHeading;
         const titleParts = titleLine.split(/:\s+/);
         const artist = titleParts.length > 1 ? titleParts.shift() : '';
         const title = titleParts.length ? titleParts.join(': ') : titleLine;
@@ -57,8 +61,7 @@
         const dateText = getField(lines, /^Erscheinungstermin\s*:/i);
         const date = dateText.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/);
         const label = getField(lines, /^Label\s*:/i);
-        const headerFormat = (heading.match(/\b(?:auf\s+)?(CD|LP|DVD|Blu-ray|SACD)\s*$/i) || [])[1];
-        const mediaFormat = formatName(headerFormat || '');
+        const mediaFormat = formatName(medium?.[1] || medium?.[2] || '');
         return {
             artist: cleanText(artist), title: cleanText(title),
             barcode: /^(?:\d{8}|\d{12,14})$/.test(barcode) ? barcode : '',
@@ -119,10 +122,26 @@
         return start < 0 ? candidate : lines.slice(start).join('\n');
     }
 
+    function findReleaseFacts(document, body = '') {
+        const headings = [...document.querySelectorAll('h1')].map(element => element.textContent);
+        const meta = selector => document.querySelector(selector)?.getAttribute('content');
+        const candidates = [
+            meta('meta[property="og:title"]'),
+            document.title,
+            meta('meta[name="twitter:title"]'),
+            ...headings,
+        ].filter(Boolean);
+        const parsed = candidates.map(heading => parseProductFacts(body, heading));
+        const titles = [...document.querySelectorAll('h2')].map(element => cleanText(element.textContent).replace(/\s+/g, ' '));
+        return parsed.find(facts => facts.artist && facts.title && titles.includes(facts.title))
+            || parsed.find(facts => facts.artist && facts.title && facts.format)
+            || parsed.find(facts => facts.artist && facts.title)
+            || parseProductFacts(body, '');
+    }
+
     function parsePage(document, pageURL) {
-        const heading = cleanText(document.querySelector('h1')?.textContent);
         const body = document.body.innerText || document.body.textContent || '';
-        const facts = parseProductFacts(body, heading);
+        const facts = findReleaseFacts(document, body);
         if (!facts.artist || !facts.title) return { error: 'Could not identify release artist/title.' };
 
         let discs = parseDiscSectionsFromText(textFromTracklisting(document), facts.format);
@@ -151,7 +170,7 @@
     // Prefer the visible album H2, and do not mount inside a hidden wrapper.
     function findMountHeading(document) {
         const h1 = document.querySelector('h1');
-        const title = parseProductFacts('', cleanText(h1?.textContent)).title;
+        const title = findReleaseFacts(document).title;
         const isVisible = element => {
             if (!element || !element.getClientRects().length) return false;
             const rect = element.getBoundingClientRect();
@@ -205,6 +224,11 @@
             try {
                 const result = parsePage(document, canonicalProductURL());
                 if (result.error) {
+                    console.warn('[JPC → MusicBrainz] Could not parse product:', {
+                        title: document.title,
+                        headings: [...document.querySelectorAll('h1, h2')].slice(0, 12).map(element => cleanText(element.textContent)),
+                        ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content'),
+                    });
                     showError(result.error);
                     return;
                 }
@@ -226,12 +250,12 @@
     }
 
     if (typeof module !== 'undefined' && module.exports) {
-        module.exports = { cleanText, formatName, parseProductFacts, parseDiscSectionsFromText };
+        module.exports = { cleanText, formatName, parseProductFacts, parseDiscSectionsFromText, findReleaseFacts };
     }
     if (typeof document !== 'undefined') {
         function start() {
             if (!PRODUCT_PATTERN.test(location.pathname)) return;
-            console.info('[JPC → MusicBrainz] v0.1.1 starting');
+            console.info('[JPC → MusicBrainz] v0.1.2 starting');
             function mount() {
                 try {
                     addUI(document);
