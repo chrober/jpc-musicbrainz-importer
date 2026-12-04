@@ -1,0 +1,197 @@
+// ==UserScript==
+// @name         JPC → MusicBrainz Importer
+// @namespace    https://github.com/chrober/jpc-musicbrainz-importer
+// @description  Import music releases from jpc.de into the MusicBrainz release editor.
+// @version      0.1.0
+// @license      MIT
+// @match        https://www.jpc.de/jpcng/*/detail/*/hnum/*
+// @match        https://jpc.de/jpcng/*/detail/*/hnum/*
+// @downloadURL  https://raw.githubusercontent.com/chrober/jpc-musicbrainz-importer/main/jpc-musicbrainz-importer.user.js
+// @updateURL    https://raw.githubusercontent.com/chrober/jpc-musicbrainz-importer/main/jpc-musicbrainz-importer.user.js
+// @require      https://raw.githubusercontent.com/murdos/musicbrainz-userscripts/0d35cbc2fc679e20b7ff865c7945a3cc64f3615a/lib/mbimport.js
+// @grant        none
+// @run-at       document-idle
+// ==/UserScript==
+
+/* global MBImport */
+(function () {
+    'use strict';
+
+    const PRODUCT_PATTERN = /\/hnum\/\d+/;
+    const STOP_HEADING = /^(?:Mitwirkende|Herstellerinformationen|Sicherheits- und Herstellerinformationen|Bewertungen|Rezensionen|Weitere Ausgaben|Bitte beachten Sie|Ähnliche Artikel|Empfehlungen)/i;
+    const FORMAT_NAMES = {
+        CD: 'CD', DVD: 'DVD-Video', BLURAY: 'Blu-ray', SACD: 'SACD',
+        LP: '12" Vinyl', VINYL: '12" Vinyl', SINGLE: '7" Vinyl', CASSETTE: 'Cassette',
+    };
+
+    function cleanText(value) {
+        return String(value || '').replace(/\u00a0/g, ' ').replace(/[ \t]+/g, ' ').trim();
+    }
+
+    function formatName(text) {
+        const value = cleanText(text).toUpperCase();
+        if (/BLU[ -]?RAY/.test(value)) return FORMAT_NAMES.BLURAY;
+        if (/SACD/.test(value)) return FORMAT_NAMES.SACD;
+        if (/DVD/.test(value)) return FORMAT_NAMES.DVD;
+        if (/\bCD\b/.test(value)) return FORMAT_NAMES.CD;
+        if (/\b(7["”']|7 INCH)\b/.test(value)) return FORMAT_NAMES.SINGLE;
+        if (/\b(LP|VINYL|SCHALLPLATTE|12["”'])\b/.test(value)) return FORMAT_NAMES.LP;
+        if (/CASSETTE|MC\b/.test(value)) return FORMAT_NAMES.CASSETTE;
+        return '';
+    }
+
+    function getField(lines, labelPattern) {
+        const at = lines.findIndex(line => labelPattern.test(line));
+        if (at < 0) return '';
+        const inline = cleanText(lines[at].replace(labelPattern, '').replace(/^\s*:\s*/, ''));
+        return inline || cleanText(lines[at + 1]);
+    }
+
+    function parseProductFacts(bodyText, heading) {
+        const lines = String(bodyText).split(/\r?\n/).map(cleanText).filter(Boolean);
+        const titleLine = cleanText(heading).replace(/\s+auf\s+(?:CD|LP|DVD|Blu-ray|SACD).*$/i, '');
+        const titleParts = titleLine.split(/:\s+/);
+        const artist = titleParts.length > 1 ? titleParts.shift() : '';
+        const title = titleParts.length ? titleParts.join(': ') : titleLine;
+        const barcode = getField(lines, /^UPC\/EAN\s*:/i).replace(/\D/g, '');
+        const dateText = getField(lines, /^Erscheinungstermin\s*:/i);
+        const date = dateText.match(/\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/);
+        const label = getField(lines, /^Label\s*:/i);
+        const headerFormat = (heading.match(/\b(?:auf\s+)?(CD|LP|DVD|Blu-ray|SACD)\s*$/i) || [])[1];
+        const mediaFormat = formatName(headerFormat || '');
+        return {
+            artist: cleanText(artist), title: cleanText(title),
+            barcode: /^(?:\d{8}|\d{12,14})$/.test(barcode) ? barcode : '',
+            label: cleanText(label),
+            year: date ? Number(date[3]) : undefined,
+            month: date ? Number(date[2]) : undefined,
+            day: date ? Number(date[1]) : undefined,
+            format: mediaFormat,
+        };
+    }
+
+    function parseDiscSectionsFromText(tracklistingText, defaultFormat) {
+        const lines = String(tracklistingText).split(/\r?\n/).map(cleanText).filter(Boolean);
+        const discs = [];
+        let disc;
+        let nextNumber = null;
+        for (const line of lines) {
+            const heading = line.match(/^(?:Disk|Disc)\s+(\d+)\s+von\s+\d+(?:\s*\(([^)]+)\))?/i);
+            if (heading) {
+                disc = { format: formatName(heading[2]) || defaultFormat || '', tracks: [] };
+                discs.push(disc);
+                nextNumber = null;
+                continue;
+            }
+            if (!disc) continue;
+            if (STOP_HEADING.test(line) || /^\b(?:Produktinformationen|Beschreibung)\b/i.test(line)) break;
+            if (/^(?:Tracklisting|Tracklist|Titelliste|Titelverzeichnis|Titelliste anzeigen|Tracklisting anzeigen)$/i.test(line)) continue;
+            let item = line.match(/^(\d{1,3})(?:\.|\s*[–-])?\s+(.+)$/);
+            if (!item && /^\d{1,3}\.?$/.test(line)) {
+                nextNumber = Number(line.replace('.', ''));
+                continue;
+            }
+            if (!item && nextNumber !== null && !/^\d/.test(line)) {
+                item = [line, String(nextNumber), line];
+            }
+            if (item) {
+                const num = Number(item[1]);
+                if (num === disc.tracks.length + 1) {
+                    const title = cleanText(item[2]).replace(/^\d+\s+/, '');
+                    if (title) disc.tracks.push({ title });
+                }
+            }
+            nextNumber = null;
+        }
+        return discs.filter(d => d.tracks.length);
+    }
+
+    function textFromTracklisting(document) {
+        const headings = [...document.querySelectorAll('h2, h3, h4, h5, h6, strong')]
+            .filter(el => /^(?:Disk|Disc)\s+\d+\s+von\s+\d+/i.test(cleanText(el.textContent)));
+        if (!headings.length) return document.body.innerText || document.body.textContent || '';
+
+        let root = headings[0].parentElement;
+        while (root && !headings.every(el => root.contains(el))) root = root.parentElement;
+        const candidate = root?.innerText || root?.textContent || '';
+        const lines = candidate.split(/\r?\n/).map(cleanText);
+        const start = lines.findIndex(line => /^(?:Disk|Disc)\s+\d+\s+von/i.test(line));
+        return start < 0 ? candidate : lines.slice(start).join('\n');
+    }
+
+    function parsePage(document, pageURL) {
+        const heading = cleanText(document.querySelector('h1')?.textContent);
+        const body = document.body.innerText || document.body.textContent || '';
+        const facts = parseProductFacts(body, heading);
+        if (!facts.artist || !facts.title) return { error: 'Could not identify release artist/title.' };
+
+        let discs = parseDiscSectionsFromText(textFromTracklisting(document), facts.format);
+        if (!discs.length) discs = parseDiscSectionsFromText(body, facts.format);
+        if (!discs.length) return { error: 'Could not read the tracklisting. Please expand “Tracklisting” first.' };
+        if (discs.some(d => !d.format)) return { error: 'Could not determine all medium formats.' };
+
+        const release = {
+            title: facts.title,
+            artist_credit: MBImport.makeArtistCredits([facts.artist]),
+            type: '', status: 'official',
+            year: facts.year, month: facts.month, day: facts.day,
+            barcode: facts.barcode,
+            labels: facts.label ? [{ name: facts.label, catno: '' }] : [],
+            discs,
+            urls: [{ url: pageURL, link_type: MBImport.URL_TYPES.purchase_for_mail_order }],
+        };
+        return { release };
+    }
+
+    function canonicalProductURL() {
+        return location.origin + location.pathname;
+    }
+
+    function addUI(document) {
+        if (!PRODUCT_PATTERN.test(location.pathname) || document.querySelector('#jpc-mb-import')) return;
+        const heading = document.querySelector('h1');
+        if (!heading) return;
+        const panel = document.createElement('section');
+        panel.id = 'jpc-mb-import';
+        panel.style.cssText = 'margin:12px 0;padding:12px;border:1px solid #bbb;border-radius:5px;background:#f6f7fa;color:#222;max-width:680px';
+        const caption = document.createElement('strong');
+        caption.textContent = 'MusicBrainz';
+        const controls = document.createElement('div');
+        controls.style.cssText = 'margin-top:8px;display:flex;gap:8px;flex-wrap:wrap';
+        const info = document.createElement('div');
+        info.style.cssText = 'margin-top:6px;font-size:12px';
+        panel.append(caption, controls, info);
+        heading.insertAdjacentElement('afterend', panel);
+
+        function refresh() {
+            controls.replaceChildren();
+            const result = parsePage(document, canonicalProductURL());
+            if (result.error) {
+                info.textContent = result.error;
+                const retry = document.createElement('button');
+                retry.type = 'button'; retry.textContent = 'Retry import';
+                retry.addEventListener('click', refresh);
+                controls.append(retry);
+                return;
+            }
+            const release = result.release;
+            const editNote = MBImport.makeEditNote(canonicalProductURL(), 'jpc.de');
+            const container = document.createElement('div');
+            container.innerHTML = MBImport.buildFormHTML(MBImport.buildFormParameters(release, editNote))
+                + MBImport.buildSearchButton(release);
+            controls.append(...container.children);
+            info.textContent = release.discs.length + ' medium/media · ' +
+                release.discs.reduce((n, d) => n + d.tracks.length, 0) +
+                ' tracks. Check all fields before submitting.';
+        }
+        refresh();
+    }
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = { cleanText, formatName, parseProductFacts, parseDiscSectionsFromText };
+    }
+    if (typeof document !== 'undefined' && typeof MBImport !== 'undefined') {
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => addUI(document));
+        else addUI(document);
+    }
+})();
