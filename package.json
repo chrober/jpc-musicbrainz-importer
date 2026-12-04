@@ -1,0 +1,11 @@
+{
+  "name": "jpc-musicbrainz-importer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tampermonkey importer from jpc.de music product pages to MusicBrainz",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node --check jpc-musicbrainz-importer.user.js && npm test"
+  },
+  "license": "MIT"
+}
